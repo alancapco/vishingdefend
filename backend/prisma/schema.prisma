@@ -1,0 +1,503 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// USERS & AUTHENTICATION
+// ============================================================================
+
+model User {
+  id        String   @id @default(uuid())
+  username  String   @unique
+  email     String   @unique
+  password  String
+  role      UserRole
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  casesCreated        Case[]             @relation("CaseCreator")
+  missionsCreated     Mission[]          @relation("MissionCreator")
+  adjudications       Adjudication[]
+  auditEvents         AuditEvent[]
+  bankActionsProposed BankActionRecord[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  ANALYST
+  OPS_LEAD
+  DEMO_OPERATOR
+  VIEWER
+}
+
+// ============================================================================
+// CASES & PROVENANCE
+// ============================================================================
+
+model Case {
+  id               String     @id @default(uuid())
+  caseNumber       String     @unique
+  sourceType       SourceType
+  sourceChannel    String
+  submitterRole    String
+  originalArtifact String
+  originalHash     String
+  detectedAt       DateTime
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+  brandType        BrandType
+  targetBank       String
+  status           CaseStatus @default(OPEN)
+
+  createdBy   User        @relation("CaseCreator", fields: [createdById], references: [id])
+  createdById String
+  missions    Mission[]
+  artefacts   Artefact[]
+  simulationSessions SimulationSession[] @relation("SimulationCase")
+
+  @@index([status, createdAt])
+  @@index([targetBank])
+  @@map("cases")
+}
+
+enum SourceType {
+  URL
+  SMS
+  SCREENSHOT
+  CUSTOMER_SERVICE_HANDLE
+  APP_PACKAGE
+  SIMULATION
+}
+
+enum BrandType {
+  WEBSITE
+  SMS
+  APP
+  CUSTOMER_SERVICE
+}
+
+enum CaseStatus {
+  OPEN
+  IN_PROGRESS
+  AWAITING_REVIEW
+  COMPLETED
+  CLOSED
+}
+
+// ============================================================================
+// MISSIONS & ENGAGEMENT
+// ============================================================================
+
+model Mission {
+  id             String         @id @default(uuid())
+  missionNumber  String         @unique
+  caseId         String
+  case           Case           @relation(fields: [caseId], references: [id])
+  personaId      String
+  persona        Persona        @relation(fields: [personaId], references: [id])
+  targetId       String
+  target         AllowlistTarget @relation(fields: [targetId], references: [id])
+  extractionGoal ExtractionGoal
+  maxTurns       Int            @default(10)
+  state          MissionState   @default(IDLE)
+  stateHistory   Json[]
+  transcript     Json?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  createdBy      User           @relation("MissionCreator", fields: [createdById], references: [id])
+  createdById    String
+
+  artefacts Artefact[]
+
+  @@index([state, createdAt])
+  @@index([caseId])
+  @@map("missions")
+}
+
+enum MissionState {
+  IDLE
+  ASSIGNED
+  ENGAGING
+  EXTRACTING
+  AWAITING_ADJUDICATION
+  VERIFIED
+  EXPORTED
+  COMPLETED
+  HALTED
+  FAILED
+}
+
+enum ExtractionGoal {
+  MULE_ACCOUNT
+  WALLET
+  URL
+  HANDLE
+  SCRIPT
+  ALL
+}
+
+model Persona {
+  id              String   @id @default(uuid())
+  name            String   @unique
+  identity        String
+  backstory       String   @db.Text
+  permittedTopics String[]
+  prohibitedData  String[]
+  language        String
+  owner           String
+  version         String
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  missions Mission[]
+
+  @@map("personas")
+}
+
+model AllowlistTarget {
+  id          String     @id @default(uuid())
+  targetType  TargetType
+  identifier  String
+  description String
+  isActive    Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  missions Mission[]
+
+  @@unique([targetType, identifier])
+  @@map("allowlist_targets")
+}
+
+enum TargetType {
+  PHONE
+  EMAIL
+  TELEGRAM_HANDLE
+  WHATSAPP
+  SYNTHETIC
+}
+
+// ============================================================================
+// ARTEFACTS & EXTRACTION
+// ============================================================================
+
+model Artefact {
+  id                String            @id @default(uuid())
+  caseId            String
+  case              Case              @relation(fields: [caseId], references: [id])
+  missionId         String?
+  mission           Mission?          @relation(fields: [missionId], references: [id])
+  type              ArtefactType
+  value             String
+  normalizedValue   String?
+  sourceSpan        Json
+  verificationState VerificationState @default(EXTRACTED)
+  confidence        Float
+  extractedBy       String
+  extractedAt       DateTime          @default(now())
+  firstSeen         DateTime          @default(now())
+  lastSeen          DateTime          @default(now())
+  occurrenceCount   Int               @default(1)
+
+  adjudications       Adjudication[]
+  intelligenceObjects IntelligenceObject[]
+
+  @@index([type, verificationState])
+  @@index([caseId])
+  @@index([missionId])
+  @@map("artefacts")
+}
+
+enum ArtefactType {
+  ACCOUNT
+  WALLET
+  URL
+  HANDLE
+  SCRIPT
+  EMAIL
+  PHONE
+  PAYMENT_DETAIL
+  FPS_ID
+  RECIPIENT_NAME
+  CRYPTO_WALLET
+}
+
+enum VerificationState {
+  EXTRACTED
+  REVIEWED
+  VERIFIED
+  REJECTED
+  WITHDRAWN
+}
+
+// ============================================================================
+// ADJUDICATION
+// ============================================================================
+
+model Adjudication {
+  id            String               @id @default(uuid())
+  artefactId    String
+  artefact      Artefact             @relation(fields: [artefactId], references: [id])
+  decision      AdjudicationDecision
+  reason        String               @db.Text
+  originalValue String?
+  editedValue   String?
+  reviewedBy    User                 @relation(fields: [reviewedById], references: [id])
+  reviewedById  String
+  reviewedAt    DateTime             @default(now())
+
+  @@index([artefactId])
+  @@map("adjudications")
+}
+
+enum AdjudicationDecision {
+  ACCEPT
+  EDIT
+  REJECT
+}
+
+// ============================================================================
+// INTELLIGENCE MODEL
+// ============================================================================
+
+model IntelligenceObject {
+  id         String   @id @default(uuid())
+  objectType String
+  artefactId String
+  artefact   Artefact @relation(fields: [artefactId], references: [id])
+  stixId     String   @unique
+  stixData   Json
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  exports ExportRecord[] @relation("ExportIntelligence")
+
+  @@index([objectType])
+  @@map("intelligence_objects")
+}
+
+// ============================================================================
+// EXPORT
+// ============================================================================
+
+model ExportRecord {
+  id                  String               @id @default(uuid())
+  bundleId            String               @unique
+  bundleData          Json
+  objectIds           String[]
+  intelligenceObjects IntelligenceObject[] @relation("ExportIntelligence")
+  exportedAt          DateTime             @default(now())
+  exportedBy          String
+  taxiiCollectionId   String?
+  taxiiStatus         String?
+
+  @@index([exportedAt])
+  @@map("export_records")
+}
+
+// ============================================================================
+// BANK ACTIONS
+// ============================================================================
+
+model BankActionRecord {
+  id           String         @id @default(uuid())
+  actionType   BankActionType
+  targetSystem String
+  artefactIds  String[]
+  evidence     Json
+  status       String
+  rationale    String         @db.Text
+  proposedBy   User           @relation(fields: [proposedById], references: [id])
+  proposedById String
+  proposedAt   DateTime       @default(now())
+
+  @@index([actionType, proposedAt])
+  @@map("bank_action_records")
+}
+
+enum BankActionType {
+  FREEZE_INTERDICT
+  CUSTOMER_WARNING
+  JFIU_REPORT
+  POLICE_REPORT
+  HKMA_ALERT
+}
+
+// ============================================================================
+// AUDIT TRAIL
+// ============================================================================
+
+model AuditEvent {
+  id         String   @id @default(uuid())
+  timestamp  DateTime @default(now())
+  requestId  String?
+  eventType  String
+  entityType String
+  entityId   String
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id])
+  payload    Json
+
+  @@index([entityType, entityId, timestamp])
+  @@index([eventType, timestamp])
+  @@map("audit_events")
+}
+
+// ============================================================================
+// SYSTEM
+// ============================================================================
+
+model SystemConfig {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("system_config")
+}
+
+// ============================================================================
+// SIMULATION MODE
+// ============================================================================
+
+model VictimPersona {
+  id               String   @id @default(uuid())
+  name             String   @unique
+  age              Int
+  occupation       String
+  backstory        String   @db.Text
+  photoUrl         String?
+
+  // Vulnerability profile
+  trustLevel       String   // "LOW", "MEDIUM", "HIGH", "VERY_HIGH"
+  techLiteracy     String   // "VERY_LOW", "LOW", "MEDIUM", "HIGH"
+  urgencySensitivity String // "LOW", "MEDIUM", "HIGH", "EXTREME"
+
+  // Disclosure patterns (JSON)
+  disclosurePattern Json    // { afterTurns: 4, triggers: ["investment", "authority"] }
+
+  // Language style
+  languageStyle    Json     // { formality: "polite", vocabulary: "simple", ... }
+
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  // Relations
+  sessions         SimulationSession[]
+
+  @@map("victim_personas")
+}
+
+model SimulationSession {
+  id               String              @id @default(uuid())
+  sessionNumber    String              @unique // e.g., "SIM-2026-001"
+
+  // Configuration
+  personaId        String
+  persona          VictimPersona       @relation(fields: [personaId], references: [id])
+  scenarioType     ScenarioType
+
+  // State
+  status           SimulationStatus    @default(ACTIVE)
+  turnCount        Int                 @default(0)
+  maxTurns         Int                 @default(10)
+
+  // Timing
+  startedAt        DateTime            @default(now())
+  completedAt      DateTime?
+  duration         Int?                // seconds
+
+  // Outcomes
+  credentialsDisclosed Boolean         @default(false)
+  extractionCount  Int                 @default(0)
+  manipulationTactics Json?           // { urgency: 3, authority: 2, ... }
+
+  // Link to dashboard case
+  caseId           String?
+  case             Case?               @relation("SimulationCase", fields: [caseId], references: [id])
+
+  // Relations
+  messages         SimulationMessage[]
+  extractions      SimulationExtraction[]
+
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  @@index([status, startedAt])
+  @@map("simulation_sessions")
+}
+
+enum ScenarioType {
+  INVESTMENT_OPPORTUNITY
+  TAX_AUTHORITY
+  TECH_SUPPORT
+  URGENT_TRANSFER
+}
+
+enum SimulationStatus {
+  ACTIVE
+  COMPLETED
+  ABANDONED
+  FAILED
+}
+
+model SimulationMessage {
+  id               String            @id @default(uuid())
+
+  sessionId        String
+  session          SimulationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  turnNumber       Int
+  sender           MessageSender     // SCAMMER or VICTIM
+  content          String            @db.Text
+
+  // Metadata
+  sentAt           DateTime          @default(now())
+  responseTime     Int?              // milliseconds (for victim responses)
+
+  // Analysis
+  containsCredentials Boolean        @default(false)
+  manipulationTactics String[]      // ["urgency", "authority", "credential_request"]
+
+  @@index([sessionId, turnNumber])
+  @@map("simulation_messages")
+}
+
+enum MessageSender {
+  SCAMMER
+  VICTIM
+}
+
+model SimulationExtraction {
+  id               String            @id @default(uuid())
+
+  sessionId        String
+  session          SimulationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  messageId        String            // Which message contained this
+  turnNumber       Int
+
+  // Artefact data (reuse existing types)
+  type             ArtefactType
+  value            String
+  normalizedValue  String?
+
+  // Source span
+  sourceSpan       Json              // { startOffset, endOffset, rawText }
+
+  // Verification
+  confidence       Float
+  extractedAt      DateTime          @default(now())
+
+  @@index([sessionId, turnNumber])
+  @@map("simulation_extractions")
+}
